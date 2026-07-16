@@ -78,7 +78,7 @@ async def lifespan(app: FastAPI):
     # 3. Eager import/use of LangGraph app to ensure aggregate workflow is wired at startup.
     _ = langgraph_app
     
-    print("✅ Backend is ready. Access Swagger at http://127.0.0.1:8001/docs\n")
+    print("✅ Backend is ready. Access Swagger at http://127.0.0.1:8000/docs\n")
     yield
     
     # --- 🛑 SHUTDOWN ---

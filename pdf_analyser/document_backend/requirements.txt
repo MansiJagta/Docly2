@@ -21,3 +21,4 @@ pymupdf
 sqlite-vec
 sentence-transformers
 numpy
+pypdf
