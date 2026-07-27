@@ -22,9 +22,9 @@ class LLMEngine:
             self.llm = ChatOllama(
                 model=model_name,
                 temperature=0.1,
-                num_ctx=1024,
+                num_ctx=4096,      # Raised from 1024: fits system prompt + 5 chunks + answer
                 num_thread=2,
-                num_predict=400,
+                num_predict=512,   # Raised from 400: allows complete answers
                 keep_alive="5m"
             )
             print("--- OLLAMA ENGINE CONNECTED ---")

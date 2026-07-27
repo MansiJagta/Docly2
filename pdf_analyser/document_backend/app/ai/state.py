@@ -94,3 +94,7 @@ class GraphState(TypedDict):
     # --- 📂 Multi-Doc / Workspace Mode ---
     is_combined: NotRequired[bool]
     document_ids: NotRequired[List[int]]
+
+    # --- 🔑 Document Identity for Vector Scoping ---
+    # Passed from document_processor so node_index_vectors can stamp doc_id on chunks.
+    doc_id: NotRequired[int]

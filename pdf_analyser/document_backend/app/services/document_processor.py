@@ -395,53 +395,108 @@ async def process_document(document_id: int):
             logger.error(f"❌ Document {document_id} not found after retries.")
             return
         
-        logger.info(f"--- 🔄 Starting AI Pipeline for: {doc.filename} ---")
+        logger.info(f"--- Starting AI Pipeline for: {doc.filename} ---")
 
-        # 3. TEXT EXTRACTION
-        # Load the PDF and extract text so we can truncate it for the summary
+        # 3. TEXT EXTRACTION — load full PDF text
         loader = PyPDFLoader(doc.path)
         pages = loader.load()
         full_text = " ".join([page.page_content for page in pages])
-
-        # 4. OPTIMIZATION: Initialize the Text Splitter
-        # text_splitter = RecursiveCharacterTextSplitter(
-        #     chunk_size=500,
-        #     chunk_overlap=50,
-        #     separators=["\n\n", "\n", " ", ""]
-        # )
         cleaned_text = clean_pdf_text(full_text)
+        logger.info(f"    Extracted {len(cleaned_text)} characters from {doc.filename}")
 
+        # 4. CHUNKING — split full document into semantic chunks
+        #    chunk_size=500 chars, overlap=50 chars for context continuity.
+        #    This replaces the former hard truncation of 800 chars.
+        text_splitter = RecursiveCharacterTextSplitter(
+            chunk_size=500,
+            chunk_overlap=50,
+            separators=["\n\n", "\n", ". ", " ", ""]
+        )
+        chunks = text_splitter.split_text(cleaned_text)
+        logger.info(f"    Split into {len(chunks)} chunks for document_id={document_id}")
 
+        # 5. VECTOR INDEXING — store every chunk with its document_id
+        #    First clear any stale/null chunks for this document so re-upload is clean.
+        from app.ai.embeddings import index_document_chunk, get_db_connection
+        import sqlite3 as _sqlite3
 
-        # 5. Prepare initial state for LangGraph
+        vec_conn = get_db_connection()
+        try:
+            # Delete any previously indexed chunks for this document_id
+            vec_conn.execute(
+                "DELETE FROM document_chunks WHERE document_id = ?",
+                (document_id,)
+            )
+            vec_conn.commit()
+            logger.info(f"    Cleared old chunks for document_id={document_id}")
+        finally:
+            vec_conn.close()
+
+        indexed_count = 0
+        for chunk_text in chunks:
+            chunk_text = chunk_text.strip()
+            if not chunk_text:          # skip empty chunks
+                continue
+            index_document_chunk(chunk_text, doc_id=document_id)
+            indexed_count += 1
+
+        logger.info(f"    Indexed {indexed_count} chunks for document_id={document_id}")
+
+        # 6. Prepare initial state for LangGraph (summarisation only — not chunking)
+        #    raw_text is capped at 5000 chars so the summariser gets meaningful input
+        #    without exceeding the 8GB RAM constraint on the 1.5B model.
         initial_state = {
-            "file_path": doc.path, 
+            "file_path": doc.path,
             "persona": "executive",
-            "raw_text":cleaned_text[:800] , # 📉 HARD TRUNCATION: 800 chars (~200 tokens)
+            "raw_text": cleaned_text[:5000],   # summary input — NOT the QA index
             "layout_type": "",
-            "vector_status": "pending",
+            "vector_status": "completed",       # already indexed above
             "query": "Summarize this document",
             "draft": "",
             "critique": "",
             "reflection_count": 3,
             "errors": [],
             "summary": "",
-            "chunk_config": {
-                "size": 500,
-                "overlap": 50,
-                "k": 2  # 📉 Lower k for faster processing
-            }
+            "doc_id": document_id,
         }
 
-        # 6. Execute the Graph
+        # 7. Execute the LangGraph summarisation pipeline
         result = await ai_app.ainvoke(
-            initial_state, 
+            initial_state,
             config={"configurable": {"thread_id": str(doc.id)}}
         )
 
+
         # 7. Save results
-        doc.content_summary = result.get("summary", "No summary generated.")
+        summary_text = result.get("summary", "No summary generated.")
+        doc.content_summary = summary_text
         doc.status = "completed"
+
+        # Also persist persona summary record in Summary table under doc.profile_id
+        try:
+            from app.models.summary_model import Summary
+            existing_summary = (
+                db.query(Summary)
+                .filter(
+                    Summary.profile_id == doc.profile_id,
+                    Summary.document_id == doc.id,
+                    Summary.persona == "executive",
+                )
+                .first()
+            )
+            if existing_summary:
+                existing_summary.content = summary_text
+            else:
+                persona_summary = Summary(
+                    profile_id=doc.profile_id,
+                    document_id=doc.id,
+                    persona="executive",
+                    content=summary_text,
+                )
+                db.add(persona_summary)
+        except Exception as exc:
+            logger.warning(f"Failed to persist Summary table entry: {exc}")
+
         db.commit()
         logger.info(f"✅ Successfully processed: {doc.filename}")
 

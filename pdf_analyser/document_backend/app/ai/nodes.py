@@ -573,7 +573,7 @@ import fitz  # PyMuPDF
 import re
 import json
 from app.ai.pdf_parser import extract_pdf_logic
-from app.ai.embeddings import index_vector_logic
+from app.ai.embeddings import index_vector_logic, index_document_chunk
 from app.ai.llm import engine
 from app.ai.persona import PERSONAS
 
@@ -669,8 +669,24 @@ async def node_classify(state: dict):
     return {"doc_category": category, "doc_confidence": confidence, "dna_samples": dna_text}
 
 def node_index_vectors(state):
+    """
+    Indexes extracted text into the vector store.
+    Uses index_document_chunk() (with document_id) when doc_id is present in state,
+    ensuring every chunk is scoped to the correct document for retrieval isolation.
+    Falls back to the legacy index_vector_logic tool when doc_id is absent.
+    """
     print("--- NODE: INDEXING TO SQLITE-VEC ---")
-    index_vector_logic.invoke({"text": state.get("raw_text", "")})
+    doc_id = state.get("doc_id")
+    raw_text = state.get("raw_text", "")
+
+    if doc_id is not None:
+        print(f"    Indexing with document_id={doc_id}")
+        index_document_chunk(raw_text, doc_id=doc_id)
+    else:
+        # Legacy path — no document scoping (should not normally occur for new uploads)
+        print("    WARNING: doc_id not found in state. Indexing without document_id (legacy mode).")
+        index_vector_logic.invoke({"text": raw_text})
+
     return {"vector_status": "completed"}
 
 # 2. Dynamic Agentic Summarization

@@ -79,25 +79,72 @@ def get_db_connection(db_path="document_vectors.db"):
     conn = sqlite3.connect(db_path)
     return conn
 
-@tool("vector_indexer")
-def index_vector_logic(text: str):
-    """Converts text to embeddings and stores them in local SQLite database (standard table)."""
-    # Generate embedding
-    embedding = model.encode([text])[0]
-    # Serialize as numpy bytes
-    embedding_blob = embedding.tobytes()
-    
-    conn = get_db_connection()
+def migrate_add_document_id(db_path="document_vectors.db"):
+    """
+    One-time migration: adds 'document_id' column to document_chunks if missing.
+    Safe to call on every startup — uses IF NOT EXISTS semantics via PRAGMA.
+    """
+    conn = get_db_connection(db_path)
     try:
-        # Standard table: id, content, embedding_blob
+        # Check existing columns
+        cur = conn.execute("PRAGMA table_info(document_chunks)")
+        columns = [row[1] for row in cur.fetchall()]
+        if "document_id" not in columns:
+            conn.execute("ALTER TABLE document_chunks ADD COLUMN document_id INTEGER")
+            conn.commit()
+            print("[MIGRATION] Added 'document_id' column to document_chunks.")
+        else:
+            print("[MIGRATION] 'document_id' column already exists. No action needed.")
+    finally:
+        conn.close()
+
+def index_document_chunk(text: str, doc_id: int, db_path="document_vectors.db") -> str:
+    """
+    Converts text to embeddings and stores them with document_id in SQLite.
+    This is the primary indexer — always call with a valid doc_id.
+    """
+    embedding = model.encode([text])[0]
+    embedding_blob = embedding.tobytes()
+
+    conn = get_db_connection(db_path)
+    try:
         conn.execute('''
             CREATE TABLE IF NOT EXISTS document_chunks (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 content TEXT,
-                embedding BLOB
+                embedding BLOB,
+                document_id INTEGER
             )
         ''')
-        
+        conn.execute(
+            "INSERT INTO document_chunks (content, embedding, document_id) VALUES (?, ?, ?)",
+            [text, embedding_blob, doc_id]
+        )
+        conn.commit()
+        return f"Successfully indexed chunk for document_id={doc_id}."
+    finally:
+        conn.close()
+
+@tool("vector_indexer")
+def index_vector_logic(text: str):
+    """
+    Backward-compatible @tool wrapper.
+    Converts text to embeddings and stores them in local SQLite database.
+    NOTE: Does not set document_id — use index_document_chunk() for doc-scoped indexing.
+    """
+    embedding = model.encode([text])[0]
+    embedding_blob = embedding.tobytes()
+
+    conn = get_db_connection()
+    try:
+        conn.execute('''
+            CREATE TABLE IF NOT EXISTS document_chunks (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                content TEXT,
+                embedding BLOB,
+                document_id INTEGER
+            )
+        ''')
         cur = conn.cursor()
         cur.execute("INSERT INTO document_chunks (content, embedding) VALUES (?, ?)", [text, embedding_blob])
         conn.commit()
@@ -105,45 +152,73 @@ def index_vector_logic(text: str):
     finally:
         conn.close()
 
-@tool("vector_retriever")
-def query_vector_logic(query: str):
+def query_vector_logic_with_score(query_input, db_path="document_vectors.db", top_k=5, doc_id=None):
     """
-    Finds top 5 relevant chunks using numpy cosine similarity.
+    Finds top-K relevant chunks using numpy cosine similarity.
+
+    Parameters:
+        query_input : str or dict — the user question (or {"query": "..."} dict)
+        db_path     : path to the SQLite vector DB
+        top_k       : number of top chunks to return
+        doc_id      : int | None — when provided, restricts retrieval to that document only.
+                      When None, retrieves from ALL documents (legacy behaviour).
+
+    Returns:
+        (context_text: str, max_score: float)
     """
+    if isinstance(query_input, dict):
+        query = query_input.get("query", "")
+    else:
+        query = str(query_input)
+
     # 1. Generate query embedding
     query_vec = model.encode([query])[0]
-    
-    conn = get_db_connection()
+
+    conn = get_db_connection(db_path)
     try:
-        # 2. Fetch all chunks (naive but fast for single PDF)
-        cur = conn.execute("SELECT content, embedding FROM document_chunks")
+        # 2. Fetch chunks — filtered by document_id when provided
+        if doc_id is not None:
+            cur = conn.execute(
+                "SELECT content, embedding FROM document_chunks WHERE document_id = ?",
+                (doc_id,)
+            )
+        else:
+            cur = conn.execute("SELECT content, embedding FROM document_chunks")
+
         rows = cur.fetchall()
-        
+
         if not rows:
-            return "No content indexed."
-            
-        # 3. Compute similarities in memory
+            return ("No content indexed.", 0.0)
+
+        # 3. Compute cosine similarities in memory
         scores = []
         for content, emb_blob in rows:
-            # Load vector
             doc_vec = np.frombuffer(emb_blob, dtype=np.float32)
-            
-            # Cosine similarity
+
             norm_q = np.linalg.norm(query_vec)
             norm_d = np.linalg.norm(doc_vec)
             if norm_q == 0 or norm_d == 0:
-                score = 0
+                score = 0.0
             else:
-                score = np.dot(query_vec, doc_vec) / (norm_q * norm_d)
-            
+                score = float(np.dot(query_vec, doc_vec) / (norm_q * norm_d))
+
             scores.append((score, content))
-            
-        # 4. Sort and return top 5
+
+        # 4. Sort and return top-K
         scores.sort(key=lambda x: x[0], reverse=True)
-        top_k = scores[:5]
-        
-        # Combine results
-        context = "\n---\n".join([item[1] for item in top_k])
-        return context if context else "No relevant context found."
+        top_chunks = scores[:top_k]
+
+        max_score = top_chunks[0][0] if top_chunks else 0.0
+        context = "\n---\n".join([item[1] for item in top_chunks])
+
+        return (context if context else "No relevant context found.", max_score)
     finally:
         conn.close()
+
+@tool("vector_retriever")
+def query_vector_logic(query: str):
+    """
+    Finds top-5 relevant chunks using numpy cosine similarity (no document filter).
+    """
+    context, _ = query_vector_logic_with_score(query, top_k=5)
+    return context

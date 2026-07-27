@@ -51,6 +51,8 @@ def run_qa_ai(question: str, file_id: str, persona: str = "general_audience"):
         "file_id": file_id,
         "persona": persona,
         "retrieved_context": "",
+        "relevance_score": 0.0,
+        "is_relevant": False,
         "answer": "",
         "critique": "",
         "reflection_count": 0

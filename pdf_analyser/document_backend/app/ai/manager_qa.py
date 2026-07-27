@@ -10,7 +10,7 @@ memory = SqliteSaver(conn)
 
 # 2. Conditional Routing (If-Else)
 def decide_to_finish(state: QAState):
-    if "no_errors" in state["critique"].lower() or state["reflection_count"] >= 3:
+    if not state.get("is_relevant", True) or "no_errors" in state.get("critique", "").lower() or state.get("reflection_count", 0) >= 3:
         return "end"
     return "refine"
 
