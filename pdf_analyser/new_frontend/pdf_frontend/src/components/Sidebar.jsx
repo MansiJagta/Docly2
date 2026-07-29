@@ -9,8 +9,9 @@ export default function Sidebar() {
     const navItems = [
         { name: "Home", path: "/", icon: Home },
         { name: "My Workspace", path: "/dashboard", icon: LayoutDashboard },
-        { name: "Privacy Vault", path: "/upload", icon: Shield },
         { name: "Upload File", path: "/upload", icon: UploadCloud },
+        { name: "Documents Chat", path: "/documents/chat", icon: FileText },
+        { name: "Privacy Vault", path: "/vault", icon: Shield },
     ];
 
     return (
@@ -41,7 +42,7 @@ export default function Sidebar() {
                 {navItems.map((item) => {
                     const isActive = location.pathname === item.path;
                     return (
-                        <Link key={item.path} to={item.path}>
+                        <Link key={item.name} to={item.path}>
                             <div className={cn(
                                 "relative flex items-center px-4 py-3 rounded-xl transition-all duration-300 group overflow-hidden border border-transparent",
                                 isActive

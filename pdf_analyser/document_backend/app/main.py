@@ -11,6 +11,21 @@
 # No authentication, login, or user interaction occurs at any point.
 
 import os
+import sys
+
+# ---------------------------------------------------------------------------
+# Windows cp1252 terminals cannot encode emoji characters (🚀 ✅ 👤 etc.)
+# which are used throughout the codebase in print() and logger calls.
+# Reconfiguring stdout/stderr to UTF-8 here — once, at application entry —
+# prevents UnicodeEncodeError from crashing the server at startup or during
+# background processing.  This is a no-op on Linux/macOS which are already
+# UTF-8 by default.
+# ---------------------------------------------------------------------------
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+if hasattr(sys.stderr, "reconfigure"):
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI

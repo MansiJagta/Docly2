@@ -1,17 +1,11 @@
 import { useState, useRef, useEffect } from "react";
-import { useParams, Link, Navigate } from "react-router-dom";
+import { useParams, useLocation, Link, Navigate } from "react-router-dom";
 import { Send, User, Bot, ArrowLeft } from "lucide-react";
 import { jsPDF } from "jspdf";
 import Button from "../components/Button";
 import { cn } from "../utils/cn";
-import { getDocument } from "../data/mock";
-
-const PERSONAS = [
-    { id: 'executive', name: 'Executive', icon: '👔' },
-    { id: 'technical', name: 'Technical', icon: '🛠️' },
-    { id: 'academic', name: 'Academic', icon: '🎓' },
-    { id: 'creative', name: 'Creative', icon: '🎨' }
-];
+import { useDocuments } from "../context/DocumentsContext";
+import { askQuestion, resetChat } from "../api/documents";
 
 // Chat Message Component
 function ChatMessage({ message }) {
@@ -47,18 +41,40 @@ function ChatMessage({ message }) {
 
 export default function AskQuestion() {
     const { id } = useParams();
-    // If no ID, use a generic "General Assistant" doc context
-    const doc = id ? getDocument(id) : { name: "General Assistant", id: "general", chatHistory: [] };
+    const location = useLocation();
+    const { documents, getDocument } = useDocuments();
+    
+    // If no ID, try to find the first processed document, or any document
+    let doc = id ? getDocument(id) : null;
+    if (!id && documents.length > 0) {
+        doc = documents.find(d => d.status === "processed") || documents[0];
+    }
+
+    // Persona is fixed to what was selected at upload — read-only here
+    const personaId = (location.state?.persona || "executive").toLowerCase();
+    const personaName = personaId.replace(/_/g, " ").replace(/\b\w/g, c => c.toUpperCase());
+    const persona = { id: personaId, name: personaName };
 
     const [input, setInput] = useState("");
     const [isLoading, setIsLoading] = useState(false);
-    const [persona, setPersona] = useState(PERSONAS[0]);
     const messagesEndRef = useRef(null);
 
+    const [messages, setMessages] = useState([]);
+
+    // Initialize messages
+    useEffect(() => {
+        if (doc) {
+            setMessages([
+                { id: 1, role: "ai", content: `Hello! I am ready to assist you as a **${personaName}** expert. Ask me anything about ${doc.name}.` }
+            ]);
+        }
+    }, [doc?.id, personaId]);
+
     const handleExportPDF = () => {
+        if (!doc) return;
         const docPDF = new jsPDF();
         docPDF.setFontSize(16);
-        docPDF.text(`Summary Report for ${doc?.name}`, 10, 10);
+        docPDF.text(`Summary Report for ${doc.name}`, 10, 10);
         docPDF.setFontSize(12);
         docPDF.text(`Persona: ${persona.name}`, 10, 20);
 
@@ -71,14 +87,8 @@ export default function AskQuestion() {
             y += (splitText.length * 7) + 5;
         });
 
-        docPDF.save(`${doc?.name}_summary.pdf`);
+        docPDF.save(`${doc.name}_summary.pdf`);
     };
-
-    // Use mock history or default
-    const [messages, setMessages] = useState(() => {
-        if (doc?.chatHistory?.length) return doc.chatHistory;
-        return [{ id: 1, role: "ai", content: `Hello! I am ready to assist you as a **${persona.name}** expert. Ask me anything about ${doc?.name === 'General Assistant' ? 'your tasks' : doc?.name}.` }];
-    });
 
     const scrollToBottom = () => {
         messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -88,30 +98,71 @@ export default function AskQuestion() {
         scrollToBottom();
     }, [messages]);
 
-    // if (!doc) return <Navigate to="/dashboard" />; // Removed redirect to allow general chat
-
-    const handleSubmit = (e) => {
+    const handleSubmit = async (e) => {
         e.preventDefault();
-        if (!input.trim() || isLoading) return;
+        if (!input.trim() || isLoading || !doc) return;
 
         const userMsg = { id: Date.now(), role: "user", content: input };
         setMessages(prev => [...prev, userMsg]);
         setInput("");
         setIsLoading(true);
 
-        // Mock AI Response
-        setTimeout(() => {
-            const aiMsg = {
-                id: Date.now() + 1,
-                role: "ai",
-                id: Date.now() + 1,
-                role: "ai",
-                content: `[${persona.name} Perspective]: Based on your query about ${doc.name}, here is a tailored response. In a real application, I would use the ${persona.name} system prompt to analyze the vector embeddings.`
-            };
-            setMessages(prev => [...prev, aiMsg]);
+        const aiMessageId = Date.now() + 1;
+        const aiMsgPlaceholder = {
+            id: aiMessageId,
+            role: "ai",
+            content: ""
+        };
+        setMessages(prev => [...prev, aiMsgPlaceholder]);
+
+        try {
+            await askQuestion(
+                doc.id,
+                input,
+                persona.id,
+                (token) => {
+                    setMessages(prev =>
+                        prev.map(msg =>
+                            msg.id === aiMessageId
+                                ? { ...msg, content: msg.content + token }
+                                : msg
+                        )
+                    );
+                }
+            );
+        } catch (err) {
+            setMessages(prev =>
+                prev.map(msg =>
+                    msg.id === aiMessageId
+                        ? { ...msg, content: `Error: ${err.message}` }
+                        : msg
+                )
+            );
+        } finally {
             setIsLoading(false);
-        }, 1500);
+        }
     };
+
+    const handleClearChat = async () => {
+        if (!doc) return;
+        try {
+            await resetChat(doc.id);
+        } catch (_) {}
+        setMessages([
+            { id: Date.now(), role: "ai", content: `Hello! I've reset the chat memory. Ask me anything about **${doc.name}**.` }
+        ]);
+    };
+
+    if (!doc) {
+        return (
+            <div className="flex flex-col items-center justify-center min-h-[60vh] space-y-4">
+                <p className="text-slate-400">No documents found in your workspace.</p>
+                <Link to="/upload">
+                    <Button variant="primary">Upload a Document</Button>
+                </Link>
+            </div>
+        );
+    }
 
     return (
         <div className="flex flex-col h-[calc(100vh-140px)] animate-fade-in">
@@ -122,9 +173,9 @@ export default function AskQuestion() {
                         <ArrowLeft className="w-5 h-5" />
                     </Link>
                     <div>
-                        <h1 className="text-xl font-bold text-white flex items-center gap-2">
+                        <h1 className="text-xl font-bold text-white flex items-center gap-2 truncate max-w-[200px] md:max-w-xs" title={doc.name}>
                             {doc.name}
-                            <span className="text-xs bg-blue-500/20 text-blue-400 px-2 py-0.5 rounded-full border border-blue-500/30">
+                            <span className="text-xs bg-blue-500/20 text-blue-400 px-2 py-0.5 rounded-full border border-blue-500/30 flex-shrink-0">
                                 {persona.name}
                             </span>
                         </h1>
@@ -133,25 +184,15 @@ export default function AskQuestion() {
                 </div>
 
                 <div className="flex items-center gap-3">
-                    {/* Persona Selector */}
-                    <select
-                        className="bg-surface/50 border border-white/10 text-xs text-white rounded-lg px-2 py-1.5 focus:outline-none focus:border-blue-500"
-                        value={persona.id}
-                        onChange={(e) => {
-                            const p = PERSONAS.find(p => p.id === e.target.value);
-                            setPersona(p);
-                            // Optional: Reset chat or announce persona change
-                        }}
-                    >
-                        {PERSONAS.map(p => (
-                            <option key={p.id} value={p.id}>{p.icon} {p.name}</option>
-                        ))}
-                    </select>
+                    {/* Persona badge — locked to upload-time selection */}
+                    <span className="px-2.5 py-1.5 bg-surface/50 border border-white/10 text-xs text-indigo-300 font-semibold rounded-lg capitalize">
+                        {personaName}
+                    </span>
 
                     <Button variant="outline" size="sm" onClick={handleExportPDF} className="hidden md:flex">
                         Export PDF
                     </Button>
-                    <Button variant="ghost" size="sm" onClick={() => setMessages([])} className="text-slate-400">
+                    <Button variant="ghost" size="sm" onClick={handleClearChat} className="text-slate-400 hover:text-white">
                         Clear
                     </Button>
                 </div>

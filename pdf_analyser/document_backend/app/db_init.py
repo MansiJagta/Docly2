@@ -77,4 +77,15 @@ def init_db() -> None:
     Base.metadata.create_all(bind=engine)
     print("  [DB] Applying column migrations...")
     _apply_column_migrations()
+    
+    # Safely apply composite unique index on summary (document_id, persona)
+    print("  [DB] Enforcing unique index on summary(document_id, persona)...")
+    with engine.connect() as conn:
+        try:
+            conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS ux_summary_document_persona ON summary (document_id, persona)"))
+            conn.commit()
+            print("  ✅ Composite unique index enforced.")
+        except Exception as exc:
+            print(f"  ⚠️ Failed to enforce unique index: {exc}")
+
     print("  [DB] Database ready.")

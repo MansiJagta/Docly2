@@ -3,6 +3,7 @@ import { Send, Bot, User, Sparkles, RefreshCw, Download } from "lucide-react";
 import { cn } from "../utils/cn";
 import { motion, AnimatePresence } from "framer-motion";
 import { jsPDF } from "jspdf";
+import { askQuestion, resetChat } from "../api/documents";
 
 const PERSONAS = [
     { id: 'executive', name: 'Executive', icon: '👔' },
@@ -11,10 +12,8 @@ const PERSONAS = [
     { id: 'creative', name: 'Creative', icon: '🎨' }
 ];
 
-export default function ChatInterface({ docName, selectedPersona }) {
-    const [messages, setMessages] = useState([
-        { id: 1, role: "ai", content: `Hello! I'm ready to answer questions about **${docName}**.` }
-    ]);
+export default function ChatInterface({ docId, docName, selectedPersona }) {
+    const [messages, setMessages] = useState([]);
     const [input, setInput] = useState("");
     const [isTyping, setIsTyping] = useState(false);
     // Use prop persona if provided, otherwise default locally (for standalone usage)
@@ -22,6 +21,13 @@ export default function ChatInterface({ docName, selectedPersona }) {
     const activePersona = selectedPersona || localPersona;
 
     const scrollRef = useRef(null);
+
+    // Initial message setup
+    useEffect(() => {
+        setMessages([
+            { id: 1, role: "ai", content: `Hello! I'm ready to answer questions about **${docName}**.` }
+        ]);
+    }, [docName]);
 
     const handleExportPDF = () => {
         const docPDF = new jsPDF();
@@ -50,22 +56,58 @@ export default function ChatInterface({ docName, selectedPersona }) {
 
     const handleSend = async (e) => {
         e.preventDefault();
-        if (!input.trim()) return;
+        if (!input.trim() || isTyping) return;
 
         const userMsg = { id: Date.now(), role: "user", content: input };
         setMessages(prev => [...prev, userMsg]);
         setInput("");
         setIsTyping(true);
 
-        setTimeout(() => {
-            const aiMsg = {
-                id: Date.now() + 1,
-                role: "ai",
-                content: "Here is the insight you requested. In a real scenario, this would be retrieved from the vector database based on your query context."
-            };
-            setMessages(prev => [...prev, aiMsg]);
+        // Prepare placeholder AI message bubble
+        const aiMessageId = Date.now() + 1;
+        const aiMsgPlaceholder = {
+            id: aiMessageId,
+            role: "ai",
+            content: ""
+        };
+        setMessages(prev => [...prev, aiMsgPlaceholder]);
+
+        try {
+            await askQuestion(
+                docId,
+                input,
+                activePersona.id,
+                (token) => {
+                    // Update AI message content token by token
+                    setMessages(prev =>
+                        prev.map(msg =>
+                            msg.id === aiMessageId
+                                ? { ...msg, content: msg.content + token }
+                                : msg
+                        )
+                    );
+                }
+            );
+        } catch (err) {
+            setMessages(prev =>
+                prev.map(msg =>
+                    msg.id === aiMessageId
+                        ? { ...msg, content: `Error: ${err.message}` }
+                        : msg
+                )
+            );
+        } finally {
             setIsTyping(false);
-        }, 1200);
+        }
+    };
+
+    const handleClearChat = async () => {
+        try {
+            await resetChat(docId);
+        } catch (_) {}
+        setMessages([
+            { id: Date.now(), role: "ai", content: `Hello! I've reset the chat memory. Ask me anything about **${docName}**.` }
+        ]);
     };
 
     return (
@@ -105,7 +147,7 @@ export default function ChatInterface({ docName, selectedPersona }) {
                             </button>
                         </>
                     )}
-                    <button onClick={() => setMessages([])} className="group/btn p-1.5 hover:bg-white/10 rounded-lg transition-colors" title="Clear Chat">
+                    <button onClick={handleClearChat} className="group/btn p-1.5 hover:bg-white/10 rounded-lg transition-colors" title="Clear Chat">
                         <RefreshCw className="w-4 h-4 text-slate-500 group-hover/btn:text-red-400" />
                     </button>
                 </div>
@@ -114,7 +156,7 @@ export default function ChatInterface({ docName, selectedPersona }) {
             {/* Messages */}
             <div
                 ref={scrollRef}
-                className="flex-1 overflow-y-auto p-6 space-y-6 scroll-smooth bg-[url('/noise.png')] bg-opacity-5"
+                className="flex-1 overflow-y-auto custom-scrollbar p-6 space-y-6 scroll-smooth bg-[url('/noise.png')] bg-opacity-5"
             >
                 <AnimatePresence initial={false}>
                     {messages.map((msg) => (

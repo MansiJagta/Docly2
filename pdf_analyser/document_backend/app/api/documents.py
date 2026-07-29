@@ -51,31 +51,31 @@ class QuestionRequest(BaseModel):
 # ---------------------------------------------------------------------------
 
 def _persona_instructions(persona: str) -> str:
-    p = (persona or "executive").lower()
-    if p == "technical":
-        return (
-            "Use a technical persona. Focus on architecture, implementation "
-            "details, constraints, and trade-offs."
-        )
-    if p == "academic":
-        return (
-            "Use an academic persona. Be formal, precise, and structured "
-            "with objective analytical language."
-        )
-    if p == "creative":
-        return (
-            "Use a creative persona. Keep it insightful, engaging, and "
-            "idea-oriented while preserving factual correctness."
-        )
-    return (
-        "Use an executive persona. Focus on business impact, priorities, "
-        "and decisions in concise language."
-    )
+    from app.ai.persona import get_persona_instruction
+    # get_persona_instruction handles all fallback levels (requested → default → safe built-in)
+    # and logs a warning for every substitution, so no extra guard is needed here.
+    return get_persona_instruction(persona or "")
+
+
 
 
 def _is_summary_ready(status: str) -> bool:
     """Backward-compatible readiness check — accepts both 'completed' and 'processed'."""
     return status in ["completed", "processed"]
+
+
+# ---------------------------------------------------------------------------
+# Get Available Personas
+# ---------------------------------------------------------------------------
+@router.get("/personas")
+def get_available_personas():
+    from app.ai.persona import PERSONA_PROMPTS
+    return {
+        "personas": [
+            {"id": key, "name": key.replace("_", " ").title()}
+            for key in PERSONA_PROMPTS.keys()
+        ]
+    }
 
 
 # ---------------------------------------------------------------------------

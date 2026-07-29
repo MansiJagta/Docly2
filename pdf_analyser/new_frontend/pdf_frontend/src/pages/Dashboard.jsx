@@ -1,15 +1,39 @@
 import { Plus, Search, FileText, CheckCircle, Clock, Zap, ArrowUpRight, Filter, MoreHorizontal } from "lucide-react";
 import { Link } from "react-router-dom";
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import DocumentCard from "../components/DocumentCard";
 import Button from "../components/Button";
 import GlassCard from "../components/GlassCard";
-import { DOCUMENTS } from "../data/mock";
+import { useDocuments } from "../context/DocumentsContext";
 import { motion } from "framer-motion";
 
 export default function Dashboard() {
+    const { documents, refreshDocuments, startPolling, stopPolling } = useDocuments();
     const [searchTerm, setSearchTerm] = useState("");
-    const filteredDocs = DOCUMENTS.filter(doc =>
+
+    useEffect(() => {
+        refreshDocuments();
+        // Check if any are processing/uploaded and start polling if they are
+        const anyProcessing = documents.some(
+            (d) => d.status === "processing" || d.status === "uploaded"
+        );
+        if (anyProcessing) {
+            startPolling();
+        }
+        return () => stopPolling();
+    }, [refreshDocuments, startPolling, stopPolling]);
+
+    // Restart polling if document list changes and contains a processing file
+    useEffect(() => {
+        const anyProcessing = documents.some(
+            (d) => d.status === "processing" || d.status === "uploaded"
+        );
+        if (anyProcessing) {
+            startPolling();
+        }
+    }, [documents, startPolling]);
+
+    const filteredDocs = documents.filter(doc =>
         doc.name.toLowerCase().includes(searchTerm.toLowerCase())
     );
     const hasDocs = filteredDocs.length > 0;
@@ -18,7 +42,7 @@ export default function Dashboard() {
     const stats = [
         {
             label: "Total Documents",
-            value: DOCUMENTS.length,
+            value: documents.length,
             icon: FileText,
             color: "text-blue-400",
             bg: "bg-blue-400/10",
@@ -26,7 +50,7 @@ export default function Dashboard() {
         },
         {
             label: "Processed",
-            value: DOCUMENTS.filter(d => d.status === 'processed').length,
+            value: documents.filter(d => d.status === 'processed').length,
             icon: CheckCircle,
             color: "text-emerald-400",
             bg: "bg-emerald-400/10",
@@ -34,7 +58,7 @@ export default function Dashboard() {
         },
         {
             label: "Processing",
-            value: DOCUMENTS.filter(d => d.status === 'processing').length,
+            value: documents.filter(d => d.status === 'processing').length,
             icon: Clock,
             color: "text-amber-400",
             bg: "bg-amber-400/10",
@@ -42,7 +66,7 @@ export default function Dashboard() {
         },
         {
             label: "Insights",
-            value: "128",
+            value: documents.filter(d => d.status === 'processed').length * 4, // Estimate 4 insights per doc
             icon: Zap,
             color: "text-purple-400",
             bg: "bg-purple-400/10",

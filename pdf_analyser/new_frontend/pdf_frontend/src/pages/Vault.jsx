@@ -3,15 +3,19 @@ import { Link, useNavigate } from "react-router-dom";
 import { motion } from "framer-motion";
 import { Shield, Lock, Fingerprint, Key, ArrowRight, FileText, Download, CheckCircle } from "lucide-react";
 import Button from "../components/Button";
-import { DOCUMENTS } from "../data/mock";
+import { useDocuments } from "../context/DocumentsContext";
 
 export default function Vault() {
+    const { documents, refreshDocuments } = useDocuments();
     const [isLocked, setIsLocked] = useState(true);
     const [authStep, setAuthStep] = useState("biometric"); // biometric, pin, success
     const navigate = useNavigate();
 
-    // Theme: Deep Navy (#0a2463) to Dark Navy (#020b1f)
-    // Accents: Royal Blue (#3e92cc)
+    useEffect(() => {
+        if (!isLocked) {
+            refreshDocuments();
+        }
+    }, [isLocked, refreshDocuments]);
 
     const handleUnlock = () => {
         setAuthStep("processing");
@@ -99,7 +103,7 @@ export default function Vault() {
 
                 {/* Secure Grid */}
                 <div className="grid md:grid-cols-3 lg:grid-cols-4 gap-6">
-                    {DOCUMENTS.map((doc) => (
+                    {documents.map((doc) => (
                         <motion.div
                             key={doc.id}
                             initial={{ opacity: 0, y: 20 }}

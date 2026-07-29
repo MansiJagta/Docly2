@@ -1,44 +1,114 @@
 import { useState, useRef, useEffect } from "react";
 import { useLocation, Link } from "react-router-dom";
-import { FileText, ArrowLeft, Send, Bot, User, Sparkles, RefreshCw, Download, ChevronDown, Zap } from "lucide-react";
+import { FileText, ArrowLeft, Send, Bot, User, Sparkles, RefreshCw, Download, ChevronDown, Zap, Loader2 } from "lucide-react";
 import { cn } from "../utils/cn";
 import { motion, AnimatePresence } from "framer-motion";
 import { jsPDF } from "jspdf";
-
-const PERSONAS = [
-    { id: 'executive', name: 'Executive', icon: '👔' },
-    { id: 'technical', name: 'Technical', icon: '🛠️' },
-    { id: 'academic', name: 'Academic', icon: '🎓' },
-    { id: 'creative', name: 'Creative', icon: '🎨' }
-];
+import { useDocuments } from "../context/DocumentsContext";
+import { getDocumentSummary, askQuestion, resetChat } from "../api/documents";
 
 export default function MultiDocumentAnalysis() {
     const location = useLocation();
+    const { documents, refreshDocuments, startPolling } = useDocuments();
     
-    // Get files from location state, or use empty array as fallback
-    const uploadedFiles = location.state?.files || [];
+    // Get document ids passed from upload redirect
+    const documentIds = location.state?.documentIds || [];
+    
+    // Normalise status string from backend values to UI values
+    const normaliseStatus = (s) => {
+        if (s === "completed" || s === "processed") return "processed";
+        if (s === "failed" || s === "error") return "error";
+        return s; // "processing", "uploaded", etc.
+    };
+
+    // Map IDs to actual documents, or fallback to temporary uploads list
+    const analysisDocs = documents.length > 0 && documentIds.length > 0
+        ? documents.filter(d => documentIds.includes(d.id))
+        : (location.state?.uploadedDocuments || []).map(d => ({
+            id: d.id,
+            name: d.filename || d.name,
+            filename: d.filename || d.name,
+            status: normaliseStatus(d.status),
+            size: d.size_kb ? `${d.size_kb} KB` : "—",
+        }));
+
     const [selectedDocIndex, setSelectedDocIndex] = useState(0);
     const [messages, setMessages] = useState([]);
     const [input, setInput] = useState("");
     const [isTyping, setIsTyping] = useState(false);
-    const [persona, setPersona] = useState(PERSONAS[0]);
+    // Persona is locked to what was chosen at upload — read-only in this view
+    const personaId = (location.state?.persona || "executive").toLowerCase();
+    const personaName = personaId.replace(/_/g, " ").replace(/\b\w/g, c => c.toUpperCase());
+    const persona = { id: personaId, name: personaName };
     const [isDropdownOpen, setIsDropdownOpen] = useState(false);
+    
+    const [summary, setSummary] = useState("Loading summary...");
+    const [loadingSummary, setLoadingSummary] = useState(false);
+    const [summaryError, setSummaryError] = useState(null);
+
     const scrollRef = useRef(null);
     const dropdownRef = useRef(null);
 
-    const selectedDoc = uploadedFiles[selectedDocIndex];
+    const selectedDoc = analysisDocs[selectedDocIndex];
+
+    // On mount: refresh document list and start polling if docs are still processing
+    useEffect(() => {
+        refreshDocuments();
+    }, [refreshDocuments]);
+
+    useEffect(() => {
+        const anyProcessing = analysisDocs.some(
+            d => d.status === "processing" || d.status === "uploaded"
+        );
+        if (anyProcessing) startPolling();
+    }, [analysisDocs, startPolling]);
 
     // Initialize with welcome message
     useEffect(() => {
-        if (uploadedFiles.length > 0 && messages.length === 0) {
+        if (analysisDocs.length > 0 && messages.length === 0) {
             const welcomeMsg = {
                 id: Date.now(),
                 role: "ai",
-                content: `Hello! I'm ready to answer questions about your ${uploadedFiles.length} uploaded document${uploadedFiles.length > 1 ? 's' : ''}. Select a document from the dropdown to ask questions about it.`
+                content: `Hello! I'm ready to answer questions about your ${analysisDocs.length} uploaded document${analysisDocs.length > 1 ? 's' : ''}. Select a document from the dropdown to ask questions about it.`
             };
             setMessages([welcomeMsg]);
         }
-    }, [uploadedFiles.length]);
+    }, [analysisDocs.length]);
+
+    // Fetch summary — retries every 4 s while the document is still processing
+    useEffect(() => {
+        if (!selectedDoc) return;
+        let isCurrent = true;
+        let retryTimer = null;
+
+        const fetchSummary = async () => {
+            setLoadingSummary(true);
+            setSummaryError(null);
+            try {
+                const res = await getDocumentSummary(selectedDoc.id, persona.id);
+                if (!isCurrent) return;
+                // If still processing, show interim message and retry
+                if (res.status === "processing" || res.status === "uploaded") {
+                    setSummary("⏳ Document is still processing. Summary will appear shortly...");
+                    retryTimer = setTimeout(fetchSummary, 4000);
+                } else {
+                    setSummary(res.summary || "No summary available.");
+                    setLoadingSummary(false);
+                }
+            } catch (err) {
+                if (isCurrent) {
+                    setSummaryError(err.message);
+                    setLoadingSummary(false);
+                }
+            }
+        };
+
+        fetchSummary();
+        return () => {
+            isCurrent = false;
+            if (retryTimer) clearTimeout(retryTimer);
+        };
+    }, [selectedDoc?.id, persona.id]);
 
     // Close dropdown when clicking outside
     useEffect(() => {
@@ -59,7 +129,7 @@ export default function MultiDocumentAnalysis() {
 
     const handleSend = async (e) => {
         e.preventDefault();
-        if (!input.trim() || !selectedDoc) return;
+        if (!input.trim() || !selectedDoc || isTyping) return;
 
         const userMsg = { 
             id: Date.now(), 
@@ -71,16 +141,51 @@ export default function MultiDocumentAnalysis() {
         setInput("");
         setIsTyping(true);
 
-        setTimeout(() => {
-            const aiMsg = {
-                id: Date.now() + 1,
-                role: "ai",
-                content: `Based on **${selectedDoc.name}**, here is the insight you requested. In a real scenario, this would be retrieved from the vector database based on your query context for this specific document.`,
-                documentName: selectedDoc.name
-            };
-            setMessages(prev => [...prev, aiMsg]);
+        const aiMessageId = Date.now() + 1;
+        const aiMsgPlaceholder = {
+            id: aiMessageId,
+            role: "ai",
+            content: "",
+            documentName: selectedDoc.name
+        };
+        setMessages(prev => [...prev, aiMsgPlaceholder]);
+
+        try {
+            await askQuestion(
+                selectedDoc.id,
+                input,
+                persona.id,
+                (token) => {
+                    setMessages(prev =>
+                        prev.map(msg =>
+                            msg.id === aiMessageId
+                                ? { ...msg, content: msg.content + token }
+                                : msg
+                        )
+                    );
+                }
+            );
+        } catch (err) {
+            setMessages(prev =>
+                prev.map(msg =>
+                    msg.id === aiMessageId
+                        ? { ...msg, content: `Error: ${err.message}` }
+                        : msg
+                )
+            );
+        } finally {
             setIsTyping(false);
-        }, 1200);
+        }
+    };
+
+    const handleClearChat = async () => {
+        if (!selectedDoc) return;
+        try {
+            await resetChat(selectedDoc.id);
+        } catch (_) {}
+        setMessages([
+            { id: Date.now(), role: "ai", content: `Hello! I've reset the chat memory. Ask me anything about **${selectedDoc.name}**.` }
+        ]);
     };
 
     const handleExportPDF = () => {
@@ -89,7 +194,7 @@ export default function MultiDocumentAnalysis() {
         docPDF.text(`Multi-Document Analysis Report`, 10, 10);
         docPDF.setFontSize(12);
         docPDF.text(`Persona: ${persona.name}`, 10, 20);
-        docPDF.text(`Documents: ${uploadedFiles.map(f => f.name).join(', ')}`, 10, 30, { maxWidth: 180 });
+        docPDF.text(`Documents: ${analysisDocs.map(f => f.name).join(', ')}`, 10, 30, { maxWidth: 180 });
 
         let y = 45;
         messages.forEach((msg) => {
@@ -104,7 +209,7 @@ export default function MultiDocumentAnalysis() {
         docPDF.save(`multi_document_analysis.pdf`);
     };
 
-    if (uploadedFiles.length === 0) {
+    if (analysisDocs.length === 0) {
         return (
             <div className="flex flex-col items-center justify-center min-h-[60vh] space-y-4">
                 <p className="text-slate-400">No documents uploaded.</p>
@@ -154,7 +259,7 @@ export default function MultiDocumentAnalysis() {
                                         exit={{ opacity: 0, y: -10 }}
                                         className="absolute z-50 w-full mt-2 bg-[#22262e] border border-white/10 rounded-xl shadow-2xl overflow-hidden"
                                     >
-                                        {uploadedFiles.map((file, index) => (
+                                        {analysisDocs.map((file, index) => (
                                             <button
                                                 key={`${file.name}-${index}`}
                                                 onClick={() => {
@@ -169,7 +274,7 @@ export default function MultiDocumentAnalysis() {
                                                 <FileText className="w-4 h-4 text-blue-400 flex-shrink-0" />
                                                 <div className="flex-1 min-w-0">
                                                     <p className="text-sm font-medium text-white truncate">{file.name}</p>
-                                                    <p className="text-xs text-slate-500">{(file.size / 1024 / 1024).toFixed(2)} MB</p>
+                                                    <p className="text-xs text-slate-500">{file.size}</p>
                                                 </div>
                                                 {index === selectedDocIndex && (
                                                     <div className="w-2 h-2 rounded-full bg-blue-400 flex-shrink-0" />
@@ -191,9 +296,9 @@ export default function MultiDocumentAnalysis() {
                                         <FileText className="w-6 h-6" />
                                     </div>
                                     <div>
-                                        <h1 className="text-xl font-bold text-white leading-tight">{selectedDoc.name}</h1>
+                                        <h1 className="text-xl font-bold text-white leading-tight truncate max-w-[220px]" title={selectedDoc.name}>{selectedDoc.name}</h1>
                                         <p className="text-xs text-slate-500 mt-1">
-                                            {(selectedDoc.size / 1024 / 1024).toFixed(2)} MB • {new Date().toLocaleDateString()}
+                                            {selectedDoc.size} • {selectedDoc.date || new Date().toLocaleDateString()}
                                         </p>
                                     </div>
                                 </div>
@@ -201,14 +306,24 @@ export default function MultiDocumentAnalysis() {
                                 <div className="grid grid-cols-2 gap-3">
                                     <div className="p-3 bg-white/5 rounded-lg border border-white/5">
                                         <span className="text-xs text-slate-500 block mb-1">Status</span>
-                                        <span className="text-emerald-400 text-sm font-medium flex items-center">
-                                            <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 mr-2" /> Ready
+                                        <span className={cn(
+                                            "text-xs font-medium flex items-center",
+                                            selectedDoc.status === "processed" ? "text-emerald-400" :
+                                            selectedDoc.status === "processing" ? "text-amber-400 animate-pulse" : "text-red-400"
+                                        )}>
+                                            <span className={cn(
+                                                "w-1.5 h-1.5 rounded-full mr-2",
+                                                selectedDoc.status === "processed" ? "bg-emerald-400" :
+                                                selectedDoc.status === "processing" ? "bg-amber-400" : "bg-red-400"
+                                            )} /> 
+                                            {selectedDoc.status === "processed" ? "Ready" :
+                                             selectedDoc.status === "processing" ? "Processing" : "Error"}
                                         </span>
                                     </div>
                                     <div className="p-3 bg-white/5 rounded-lg border border-white/5">
-                                        <span className="text-xs text-slate-500 block mb-1">Tokens</span>
-                                        <span className="text-white text-sm font-medium">
-                                            {Math.floor(selectedDoc.size / 1024 * 2.5).toLocaleString()}
+                                        <span className="text-xs text-slate-500 block mb-1">Type</span>
+                                        <span className="text-white text-sm font-medium uppercase">
+                                            {selectedDoc.name.split('.').pop() || "PDF"}
                                         </span>
                                     </div>
                                 </div>
@@ -220,22 +335,14 @@ export default function MultiDocumentAnalysis() {
 
                                 <div className="p-4 border-b border-white/5 bg-[#22262e] flex items-center justify-between">
                                     <h3 className="font-bold text-white text-sm flex items-center">
-                                        <Zap className="w-4 h-4 text-cyan-400 mr-2" /> AI Executive Summary
+                                        <Zap className="w-4 h-4 text-cyan-400 mr-2" /> AI Summary
                                     </h3>
                                     <div className="flex items-center gap-2">
-                                        {/* Visible Persona Selector */}
-                                        <div className="relative">
-                                            <select
-                                                className="bg-white text-black text-xs font-semibold rounded-lg pl-8 pr-3 py-1.5 focus:outline-none focus:ring-2 focus:ring-blue-500 appearance-none cursor-pointer shadow-lg"
-                                                value={persona.id}
-                                                onChange={(e) => setPersona(PERSONAS.find(p => p.id === e.target.value))}
-                                            >
-                                                {PERSONAS.map(p => (
-                                                    <option key={p.id} value={p.id}>{p.name}</option>
-                                                ))}
-                                            </select>
-                                            <User className="absolute left-2 top-1.5 w-3.5 h-3.5 text-black/70 pointer-events-none" />
-                                        </div>
+                                        {/* Read-only persona badge — persona is locked at upload time */}
+                                        <span className="flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold rounded-full bg-indigo-500/20 text-indigo-300 border border-indigo-500/30 capitalize">
+                                            <User className="w-3 h-3" />
+                                            {persona.name}
+                                        </span>
                                         <button
                                             onClick={handleExportPDF}
                                             className="p-1.5 bg-white/10 hover:bg-white/20 text-white rounded-lg transition-colors"
@@ -246,20 +353,32 @@ export default function MultiDocumentAnalysis() {
                                     </div>
                                 </div>
 
-                                <div className="p-6 text-slate-300 space-y-4 text-sm leading-relaxed overflow-y-auto">
-                                    <p className="bg-indigo-500/10 p-4 rounded-lg border border-indigo-500/20 text-indigo-200">
-                                        <strong className="block text-indigo-400 mb-1 text-xs uppercase tracking-wide">Key Insight</strong>
-                                        This document has been processed and is ready for analysis. Key insights will be generated based on the selected persona and document content.
-                                    </p>
+                                <div className="p-6 text-slate-300 space-y-4 text-sm leading-relaxed overflow-y-auto flex-1 flex flex-col justify-start">
+                                    {loadingSummary ? (
+                                        <div className="flex flex-col items-center justify-center py-12 text-slate-500 gap-2 flex-grow">
+                                            <Loader2 className="w-8 h-8 animate-spin text-cyan-400" />
+                                            <span>Generating {persona.name} summary...</span>
+                                        </div>
+                                    ) : summaryError ? (
+                                        <div className="bg-red-500/10 p-4 rounded-lg border border-red-500/20 text-red-400">
+                                            <strong className="block mb-1 text-xs uppercase tracking-wide">Error Loading Summary</strong>
+                                            {summaryError}
+                                        </div>
+                                    ) : (
+                                        <>
+                                            <p className="bg-indigo-500/10 p-4 rounded-lg border border-indigo-500/20 text-indigo-200 whitespace-pre-wrap">
+                                                <strong className="block text-indigo-400 mb-1 text-xs uppercase tracking-wide">Key Insight</strong>
+                                                {summary}
+                                            </p>
 
-                                    <div>
-                                        <h4 className="font-semibold text-white mb-2">Detailed Points</h4>
-                                        <ul className="list-disc pl-4 space-y-2 marker:text-slate-600">
-                                            <li>Document has been successfully uploaded and processed.</li>
-                                            <li>AI analysis is ready for this document.</li>
-                                            <li>You can ask questions about the content using the chat interface.</li>
-                                        </ul>
-                                    </div>
+                                            <div>
+                                                <h4 className="font-semibold text-white mb-2">Multi-Document Context</h4>
+                                                <p className="text-slate-400 text-xs leading-normal">
+                                                    You are viewing the {persona.name} analysis of the selected document. The chat is scoped to this file context. Switch documents in the dropdown above to audit other files in this workspace.
+                                                </p>
+                                            </div>
+                                        </>
+                                    )}
                                 </div>
                             </div>
                         </>
@@ -289,21 +408,14 @@ export default function MultiDocumentAnalysis() {
                                 </div>
                             </div>
                             <div className="flex items-center gap-2">
-                                <div className="relative group">
-                                    <select
-                                        className="bg-black/40 border border-white/10 text-[10px] text-white rounded-lg px-2 py-1 focus:outline-none focus:border-blue-500 appearance-none pr-6 cursor-pointer hover:bg-white/5 transition-colors"
-                                        value={persona.id}
-                                        onChange={(e) => setPersona(PERSONAS.find(p => p.id === e.target.value))}
-                                    >
-                                        {PERSONAS.map(p => (
-                                            <option key={p.id} value={p.id}>{p.icon} {p.name}</option>
-                                        ))}
-                                    </select>
-                                </div>
+                                {/* Persona badge — locked to upload-time selection */}
+                                <span className="px-2.5 py-1 text-[10px] font-semibold rounded-full bg-indigo-500/20 text-indigo-300 border border-indigo-500/30 capitalize">
+                                    {personaName}
+                                </span>
                                 <button onClick={handleExportPDF} className="group/btn p-1.5 hover:bg-white/10 rounded-lg transition-colors" title="Export PDF">
                                     <Download className="w-4 h-4 text-slate-500 group-hover/btn:text-blue-400" />
                                 </button>
-                                <button onClick={() => setMessages([])} className="group/btn p-1.5 hover:bg-white/10 rounded-lg transition-colors" title="Clear Chat">
+                                <button onClick={handleClearChat} className="group/btn p-1.5 hover:bg-white/10 rounded-lg transition-colors" title="Clear Chat">
                                     <RefreshCw className="w-4 h-4 text-slate-500 group-hover/btn:text-red-400" />
                                 </button>
                             </div>
@@ -312,7 +424,7 @@ export default function MultiDocumentAnalysis() {
                         {/* Messages */}
                         <div
                             ref={scrollRef}
-                            className="flex-1 overflow-y-auto p-6 space-y-6 scroll-smooth bg-[url('/noise.png')] bg-opacity-5"
+                            className="flex-1 overflow-y-auto custom-scrollbar p-6 space-y-6 scroll-smooth bg-[url('/noise.png')] bg-opacity-5"
                         >
                             <AnimatePresence initial={false}>
                                 {messages.map((msg) => (

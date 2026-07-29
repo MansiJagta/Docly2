@@ -575,7 +575,7 @@ import json
 from app.ai.pdf_parser import extract_pdf_logic
 from app.ai.embeddings import index_vector_logic, index_document_chunk
 from app.ai.llm import engine
-from app.ai.persona import PERSONAS
+from app.ai.persona import PERSONAS, get_persona_instruction
 
 CATEGORY_TYPES = {
     "RESUME",
@@ -671,9 +671,9 @@ async def node_classify(state: dict):
 def node_index_vectors(state):
     """
     Indexes extracted text into the vector store.
-    Uses index_document_chunk() (with document_id) when doc_id is present in state,
-    ensuring every chunk is scoped to the correct document for retrieval isolation.
-    Falls back to the legacy index_vector_logic tool when doc_id is absent.
+    doc_id MUST be present in state — every chunk must be scoped to its document
+    so that retrieval isolation across multiple uploaded PDFs is guaranteed.
+    Storing chunks without document_id would allow cross-document retrieval leakage.
     """
     print("--- NODE: INDEXING TO SQLITE-VEC ---")
     doc_id = state.get("doc_id")
@@ -683,9 +683,15 @@ def node_index_vectors(state):
         print(f"    Indexing with document_id={doc_id}")
         index_document_chunk(raw_text, doc_id=doc_id)
     else:
-        # Legacy path — no document scoping (should not normally occur for new uploads)
-        print("    WARNING: doc_id not found in state. Indexing without document_id (legacy mode).")
-        index_vector_logic.invoke({"text": raw_text})
+        # HARD GUARD: Never index without a document_id.
+        # Storing NULL document_id rows would break per-document retrieval isolation
+        # (query_vector_logic_with_score would miss them for all doc-scoped queries).
+        # This path should never be reached in normal operation.
+        print(
+            "    ERROR: doc_id is missing from state — refusing to index without document scope. "
+            "Pass doc_id in the LangGraph state to ensure multi-document isolation."
+        )
+        return {"vector_status": "error_missing_doc_id"}
 
     return {"vector_status": "completed"}
 
@@ -695,8 +701,16 @@ def node_index_vectors(state):
 async def node_summarize(state: dict):
     """Generates a summary by injecting any PERSONA into the Document Category."""
     category = (state.get("doc_category") or "OTHER").upper()
-    persona_key = (state.get("persona") or "general_audience").lower()
-    persona_instruction = PERSONAS.get(persona_key, PERSONAS["general_audience"])
+    # get_persona_instruction() handles all fallback levels safely and logs warnings:
+    #   1. Use requested persona if it exists.
+    #   2. Fall back to the configured default ("executive") if requested is missing.
+    #   3. Fall back to a built-in safe prompt if both are missing.
+    # This replaces the old pattern PERSONAS.get(key, PERSONAS["general_audience"])
+    # which crashed because "general_audience" was removed from the dict.
+    raw_persona = (state.get("persona") or "").strip()
+    persona_instruction = get_persona_instruction(raw_persona)
+    # Resolve which key was actually used (for logging).
+    persona_key = raw_persona.lower() if raw_persona.lower() in PERSONAS else "executive"
     
     print(f"--- NODE: SUMMARIZING AS {persona_key.upper()} for {category} ---")
 

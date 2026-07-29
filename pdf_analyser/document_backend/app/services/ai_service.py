@@ -37,7 +37,7 @@ def run_document_ai(file_path: str, persona: str):
     return final_state
 
 
-def run_qa_ai(question: str, file_id: str, persona: str = "general_audience"):
+def run_qa_ai(question: str, file_id: str, persona: str = "executive"):
     """
     NEW: Runs the Q&A pipeline for a specific question.
     Connects the FastAPI backend to the LangGraph app_qa engine.

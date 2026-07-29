@@ -1,16 +1,42 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useState, useEffect } from 'react';
 import { useDropzone } from 'react-dropzone';
 import { useNavigate } from 'react-router-dom';
-import { UploadCloud, File, X, AlertCircle, CheckCircle, Zap } from 'lucide-react';
+import { UploadCloud, File, X, AlertCircle, CheckCircle, Zap, Loader2, User } from 'lucide-react';
 import { cn } from '../utils/cn';
 import Button from './Button';
 import GlassCard from './GlassCard';
 import { motion, AnimatePresence } from 'framer-motion';
+import { uploadDocuments, getPersonas } from '../api/documents.js';
+import { useDocuments } from '../context/DocumentsContext.jsx';
 
 export default function UploadDropzone({ onFilesSelected }) {
     const [files, setFiles] = useState([]);
     const [error, setError] = useState(null);
+    const [uploading, setUploading] = useState(false);
+    const [uploadDone, setUploadDone] = useState(false);
+
+    // Persona state \u2014 populated from backend
+    const [personas, setPersonas] = useState([{ id: 'executive', name: 'Executive' }]);
+    const [selectedPersona, setSelectedPersona] = useState('executive');
+    const [loadingPersonas, setLoadingPersonas] = useState(true);
+
     const navigate = useNavigate();
+    const { refreshDocuments, startPolling } = useDocuments();
+
+    // Fetch available personas from backend on mount
+    useEffect(() => {
+        let active = true;
+        getPersonas()
+            .then(data => {
+                if (active && data?.personas?.length) {
+                    setPersonas(data.personas);
+                    setSelectedPersona(data.personas[0].id);
+                }
+            })
+            .catch(() => { /* keep default */ })
+            .finally(() => { if (active) setLoadingPersonas(false); });
+        return () => { active = false; };
+    }, []);
 
     const onDrop = useCallback((acceptedFiles, rejectedFiles) => {
         if (rejectedFiles.length > 0) {
@@ -18,7 +44,7 @@ export default function UploadDropzone({ onFilesSelected }) {
         } else {
             setError(null);
         }
-
+        setUploadDone(false);
         setFiles(prev => [...prev, ...acceptedFiles]);
         if (onFilesSelected) {
             onFilesSelected(acceptedFiles);
@@ -37,6 +63,47 @@ export default function UploadDropzone({ onFilesSelected }) {
             'image/jpeg': ['.jpg', '.jpeg']
         }
     });
+
+    const handleStartAnalysis = async (e) => {
+        e.stopPropagation();
+        if (files.length === 0 || uploading) return;
+
+        setUploading(true);
+        setError(null);
+
+        try {
+            // Upload all files to the backend with the selected persona
+            const result = await uploadDocuments(files, selectedPersona);
+
+            // Refresh document list so Dashboard/Vault show the new docs
+            await refreshDocuments();
+
+            // Start polling so status updates while processing
+            startPolling();
+
+            setUploadDone(true);
+
+            // Navigate to multi-doc analysis page with real doc IDs from backend
+            const documentIds = (result.documents || []).map(d => d.id);
+            const workspaceId = result.workspace_id;
+
+            setTimeout(() => {
+                navigate('/analyze', {
+                    state: {
+                        documentIds,
+                        workspaceId,
+                        uploadedDocuments: result.documents || [],
+                        // Pass persona so downstream pages can use it
+                        persona: selectedPersona,
+                    }
+                });
+            }, 800);
+        } catch (err) {
+            setError(`Upload failed: ${err.message}`);
+        } finally {
+            setUploading(false);
+        }
+    };
 
     return (
         <div className="w-full max-w-2xl mx-auto space-y-8">
@@ -80,6 +147,39 @@ export default function UploadDropzone({ onFilesSelected }) {
                 </div>
             </GlassCard>
 
+            {/* Persona Selector */}
+            <div className="bg-white/5 border border-white/10 rounded-2xl p-5 space-y-3">
+                <div className="flex items-center gap-2 mb-1">
+                    <User className="w-4 h-4 text-indigo-400" />
+                    <span className="text-sm font-semibold text-white">Analysis Persona</span>
+                    <span className="text-xs text-slate-500 ml-auto">Determines how the AI summarises your document</span>
+                </div>
+                {loadingPersonas ? (
+                    <div className="flex items-center gap-2 text-xs text-slate-500">
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        Loading personas...
+                    </div>
+                ) : (
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                        {personas.map(p => (
+                            <button
+                                key={p.id}
+                                type="button"
+                                onClick={() => setSelectedPersona(p.id)}
+                                className={cn(
+                                    "px-3 py-2 rounded-xl text-xs font-semibold border transition-all duration-200 text-left",
+                                    selectedPersona === p.id
+                                        ? "bg-indigo-500/20 border-indigo-500/50 text-indigo-200 shadow-[0_0_12px_rgba(99,102,241,0.25)]"
+                                        : "bg-white/5 border-white/10 text-slate-400 hover:border-white/20 hover:text-white"
+                                )}
+                            >
+                                {p.name}
+                            </button>
+                        ))}
+                    </div>
+                )}
+            </div>
+
             {/* Error Message */}
             <AnimatePresence>
                 {error && (
@@ -105,7 +205,7 @@ export default function UploadDropzone({ onFilesSelected }) {
                     >
                         <div className="flex items-center justify-between px-2">
                             <h3 className="text-sm font-semibold text-text-muted uppercase tracking-wider">Ready to Process ({files.length})</h3>
-                            <Button variant="ghost" size="sm" onClick={(e) => { e.stopPropagation(); setFiles([]); }} className="text-error hover:text-white hover:bg-error/20">Clear All</Button>
+                            <Button variant="ghost" size="sm" onClick={(e) => { e.stopPropagation(); setFiles([]); setUploadDone(false); }} className="text-error hover:text-white hover:bg-error/20">Clear All</Button>
                         </div>
 
                         <div className="space-y-3">
@@ -127,10 +227,14 @@ export default function UploadDropzone({ onFilesSelected }) {
                                         </div>
                                     </div>
                                     <div className="flex items-center space-x-2">
-                                        <span className="w-2 h-2 rounded-full bg-success" />
+                                        {uploadDone
+                                            ? <CheckCircle className="w-4 h-4 text-emerald-400" />
+                                            : <span className="w-2 h-2 rounded-full bg-success" />
+                                        }
                                         <button
                                             onClick={(e) => { e.stopPropagation(); removeFile(file); }}
-                                            className="p-1.5 text-text-muted hover:text-error hover:bg-error/10 rounded-lg transition-colors"
+                                            disabled={uploading}
+                                            className="p-1.5 text-text-muted hover:text-error hover:bg-error/10 rounded-lg transition-colors disabled:opacity-40"
                                         >
                                             <X className="w-4 h-4" />
                                         </button>
@@ -140,17 +244,14 @@ export default function UploadDropzone({ onFilesSelected }) {
                         </div>
 
                         <div className="pt-4 flex justify-end">
-                            <Button 
-                                size="lg" 
-                                className="w-full sm:w-auto shadow-xl shadow-primary/20" 
-                                icon={Zap}
-                                onClick={(e) => {
-                                    e.stopPropagation();
-                                    // Navigate to multi-document analysis page with files
-                                    navigate('/analyze', { state: { files } });
-                                }}
+                            <Button
+                                size="lg"
+                                className="w-full sm:w-auto shadow-xl shadow-primary/20"
+                                icon={uploading ? Loader2 : uploadDone ? CheckCircle : Zap}
+                                onClick={handleStartAnalysis}
+                                disabled={uploading || uploadDone}
                             >
-                                Start Analysis
+                                {uploading ? "Uploading..." : uploadDone ? "Uploaded!" : `Start Analysis \u2014 ${personas.find(p => p.id === selectedPersona)?.name || selectedPersona}`}
                             </Button>
                         </div>
                     </motion.div>
