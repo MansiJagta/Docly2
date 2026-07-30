@@ -23,11 +23,13 @@ class Settings:
     # 15 exchanges = 15 Questions + 15 Answers = 30 total messages.
     CONVERSATION_WINDOW_SIZE: int = int(os.getenv("CONVERSATION_WINDOW_SIZE", "15"))
 
-    # Deterministic response returned when retrieval finds zero indexed chunks.
+    # Deterministic response returned when retrieval finds zero indexed chunks or below threshold relevance.
     DOCUMENT_NOT_RELEVANT_RESPONSE: str = (
-        "I couldn't find information related to this question in the uploaded document. "
-        "Please ask a question based on the document."
+        "The uploaded document does not contain enough information to answer this question."
     )
+
+    # Minimum cosine relevance score required to consider a query relevant to the document
+    MIN_RELEVANCE_THRESHOLD: float = float(os.getenv("MIN_RELEVANCE_THRESHOLD", "0.254"))
 
     # Application Info
     APP_TITLE: str = "Offline AI PDF Analyser"

@@ -35,10 +35,10 @@ def run_grounded_qa_verification():
     print(f"   [OK] DOCUMENT_NOT_RELEVANT_RESPONSE:\n        '{settings.DOCUMENT_NOT_RELEVANT_RESPONSE}'")
     assert isinstance(settings.MIN_RELEVANCE_THRESHOLD, float)
     assert settings.MIN_RELEVANCE_THRESHOLD > 0.0
-    assert "couldn't find information" in settings.DOCUMENT_NOT_RELEVANT_RESPONSE
+    assert "does not contain enough information" in settings.DOCUMENT_NOT_RELEVANT_RESPONSE
 
-    # 2. Prepare Fresh Indexing DB
-    db_file = "document_vectors.db"
+    # 2. Prepare Fresh Indexing DB  — use a SEPARATE test DB, never touch the real one.
+    db_file = "document_vectors_test.db"
     if os.path.exists(db_file):
         try:
             os.remove(db_file)
@@ -52,20 +52,21 @@ def run_grounded_qa_verification():
         "Engineering headquarters are located in Zurich, Switzerland, with regional R&D operational facilities in Tokyo and Boston."
     ]
 
+    from app.ai.embeddings import index_document_chunk as _idc
     for chunk in sample_chunks:
-        index_vector_logic.invoke({"text": chunk})
+        _idc(chunk, doc_id=None, db_path=db_file)
     print(f"   [OK] Indexed {len(sample_chunks)} document chunks in local vector database.")
 
     # 3. Test Vector Relevance Scoring (In-Document vs Out-of-Document)
     print("\n3. Testing Vector Similarity Score Calculation...")
 
     in_doc_query = "What was Acme Corporation's net revenue for FY 2023?"
-    context, in_score = query_vector_logic_with_score(in_doc_query)
+    context, in_score = query_vector_logic_with_score(in_doc_query, db_path=db_file)
     print(f"   [In-Doc Query] Score: {in_score:.4f} | Context Snippet: '{context[:80]}...'")
     assert in_score >= settings.MIN_RELEVANCE_THRESHOLD, f"In-doc score {in_score} must be >= {settings.MIN_RELEVANCE_THRESHOLD}"
 
     out_doc_query = "What is the average distance from Earth to planet Mars in astronomical units?"
-    _, out_score = query_vector_logic_with_score(out_doc_query)
+    _, out_score = query_vector_logic_with_score(out_doc_query, db_path=db_file)
     print(f"   [Out-of-Doc Query] Score: {out_score:.4f}")
     assert out_score < settings.MIN_RELEVANCE_THRESHOLD, f"Out-of-doc score {out_score} must be < {settings.MIN_RELEVANCE_THRESHOLD}"
 

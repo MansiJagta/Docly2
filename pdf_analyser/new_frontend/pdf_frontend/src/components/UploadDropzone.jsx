@@ -160,25 +160,42 @@ export default function UploadDropzone({ onFilesSelected }) {
                         Loading personas...
                     </div>
                 ) : (
-                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                        {personas.map(p => (
-                            <button
-                                key={p.id}
-                                type="button"
-                                onClick={() => setSelectedPersona(p.id)}
-                                className={cn(
-                                    "px-3 py-2 rounded-xl text-xs font-semibold border transition-all duration-200 text-left",
-                                    selectedPersona === p.id
-                                        ? "bg-indigo-500/20 border-indigo-500/50 text-indigo-200 shadow-[0_0_12px_rgba(99,102,241,0.25)]"
-                                        : "bg-white/5 border-white/10 text-slate-400 hover:border-white/20 hover:text-white"
-                                )}
-                            >
-                                {p.name}
-                            </button>
-                        ))}
+                    <div className="relative">
+                        <select
+                            id="persona-select"
+                            value={selectedPersona}
+                            onChange={e => setSelectedPersona(e.target.value)}
+                            size={1}
+                            style={{
+                                scrollbarWidth: 'thin',
+                                scrollbarColor: 'rgba(99,102,241,0.5) rgba(255,255,255,0.05)'
+                            }}
+                            className="
+                                w-full px-4 py-2.5 pr-10
+                                rounded-xl text-sm font-semibold
+                                bg-white/5 border border-white/10 text-white
+                                appearance-none cursor-pointer
+                                transition-all duration-200
+                                hover:border-indigo-500/50 focus:outline-none focus:border-indigo-500/70 focus:ring-1 focus:ring-indigo-500/40
+                                [&>option]:bg-[#1a1f35] [&>option]:text-white [&>option]:py-1
+                            "
+                        >
+                            {personas.map(p => (
+                                <option key={p.id} value={p.id}>
+                                    {p.name}
+                                </option>
+                            ))}
+                        </select>
+                        {/* Custom chevron icon */}
+                        <div className="pointer-events-none absolute inset-y-0 right-3 flex items-center">
+                            <svg className="w-4 h-4 text-indigo-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                                <path strokeLinecap="round" strokeLinejoin="round" d="M19 9l-7 7-7-7" />
+                            </svg>
+                        </div>
                     </div>
                 )}
             </div>
+
 
             {/* Error Message */}
             <AnimatePresence>

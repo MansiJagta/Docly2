@@ -326,7 +326,7 @@ async def get_document_summary(
 
 
 from app.services.session_conversation_manager import session_conversation_manager
-from app.ai.embeddings import query_vector_logic_with_score
+from app.ai.embeddings import query_vector_logic_detailed
 from app.repositories.qa_repository import qa_repository
 from app.core.config import settings
 
@@ -356,16 +356,21 @@ async def ask_question(
     # 1. Retrieve recent in-RAM sliding window conversation context
     conv_context = session_conversation_manager.get_conversation_context(session_id)
 
-    # 2. Retrieve Top-K document chunks via cosine similarity (no hard threshold gate).
+    # 2. Retrieve Top-K document chunks via cosine similarity.
     #    Scoped to doc_id so only chunks from THIS document are ever returned.
-    #    The LLM — not a fixed number — decides whether the context is sufficient.
     vector_context = ""
     max_score = 0.0
+    chunks = []
+    total_chunks_scanned = 0
     try:
         query_text = f"query: {payload.question}"
-        vector_context, max_score = query_vector_logic_with_score(
+        result = query_vector_logic_detailed(
             query_text, top_k=5, doc_id=doc_id
         )
+        vector_context = result["context"]
+        max_score = result["max_score"]
+        chunks = result["chunks"]
+        total_chunks_scanned = result["total_chunks_scanned"]
     except Exception as exc:
         print(f"[DEBUG][QA] Retrieval error: {exc}")
 
@@ -376,15 +381,31 @@ async def ask_question(
         sentinel in vector_context for sentinel in _RETRIEVAL_EMPTY
     )
 
-    # --- DEBUG LOGGING (temporary — disable by setting QA_DEBUG=0 in environment) ---
+    is_relevant = True
+    reject_reason = None
+
+    if not has_chunks or total_chunks_scanned == 0:
+        is_relevant = False
+        reject_reason = "No chunks found or indexed for the document"
+    elif max_score < settings.MIN_RELEVANCE_THRESHOLD:
+        is_relevant = False
+        reject_reason = f"Max cosine similarity score {max_score:.4f} is below threshold {settings.MIN_RELEVANCE_THRESHOLD:.4f}"
+
+    # --- DEBUG LOGGING ---
     import os as _os
     if _os.getenv("QA_DEBUG", "1") != "0":
-        _preview = (vector_context[:300] + "...") if len(vector_context) > 300 else vector_context
-        print("\n" + "=" * 60)
-        print(f"[DEBUG][QA] User Question   : {payload.question}")
-        print(f"[DEBUG][QA] Chunks Retrieved: {'YES — has content' if has_chunks else 'NO — empty / error string'}")
-        print(f"[DEBUG][QA] Max Cosine Score: {max_score:.4f}")
-        print(f"[DEBUG][QA] Context Preview :\n{_preview}")
+        print("=" * 60)
+        print("--- [RAG DEBUG LOG - FastAPI Q&A Endpoint] ---")
+        print(f"Question             : {payload.question}")
+        print(f"Current Document ID  : {doc_id}")
+        print(f"Scanned Chunk Count  : {total_chunks_scanned}")
+        print(f"Retrieved Chunk Count: {len(chunks)}")
+        print(f"Retrieved Chunk IDs  : {[c['id'] for c in chunks]}")
+        print(f"Similarity Scores    : {[round(c['score'], 4) for c in chunks]}")
+        print(f"Max Cosine Score     : {max_score:.4f} (Threshold: {settings.MIN_RELEVANCE_THRESHOLD})")
+        print(f"LLM Called           : {'YES' if is_relevant else 'NO'}")
+        if reject_reason:
+            print(f"Fallback Reason      : {reject_reason}")
         print("=" * 60 + "\n")
     # --- END DEBUG ---
 
@@ -394,29 +415,22 @@ async def ask_question(
     async def event_generator():
         full_answer = ""
         try:
-            if not has_chunks:
-                # Zero chunks retrieved — retrieval itself failed or DB is empty.
+            if not is_relevant:
+                # Zero chunks retrieved or relevance score below threshold.
                 # Return deterministic fallback WITHOUT calling the LLM.
                 full_answer = settings.DOCUMENT_NOT_RELEVANT_RESPONSE
-                print("[DEBUG][QA] No chunks — returning fallback without LLM call.")
                 yield full_answer
             else:
-                # 3. Build the balanced, document-grounded system prompt.
-                #    The LLM decides whether the retrieved context is sufficient.
+                # 3. Build the strictly grounded system prompt.
                 system_prompt = (
-                    "You are a document-grounded AI assistant.\n"
-                    "Your job is to answer questions ONLY using the retrieved document context provided below.\n\n"
-                    "Rules:\n"
-                    "1. Use ONLY the supplied document context.\n"
-                    "2. You may combine information from multiple retrieved chunks.\n"
-                    "3. You may paraphrase and summarize.\n"
-                    "4. Do NOT invent facts.\n"
-                    "5. Do NOT answer from general knowledge.\n"
-                    "6. If the retrieved context clearly contains enough information, answer naturally.\n"
-                    "7. If the retrieved context does NOT contain enough information to answer the question, "
-                    "reply exactly: \"I couldn't find information related to this question in the uploaded document.\"\n\n"
-                    "Do NOT reject valid questions simply because the wording is different from the document. "
-                    "Semantic matching is allowed."
+                    "You are a strict document-grounded AI assistant.\n"
+                    "Your job is to answer the user's question ONLY using the retrieved document chunks provided below.\n\n"
+                    "STRICT CONSTRAINTS:\n"
+                    "1. Answer the question using ONLY the provided document chunks.\n"
+                    "2. Do NOT use your own pretrained general knowledge or world knowledge under any circumstances.\n"
+                    "3. Do NOT invent, assume, extrapolate, or guess any details. If it is not directly stated in the context, treat it as non-existent.\n"
+                    "4. If the retrieved chunks do not contain enough specific information to answer the question completely, or if the question is unrelated, you MUST reply exactly with this phrase: \"The uploaded document does not contain enough information to answer this question.\"\n"
+                    "5. Do not include any explanation or extra text if the information is missing. Just output the exact refusal phrase."
                 )
 
                 if conv_context:

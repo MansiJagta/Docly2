@@ -39,13 +39,13 @@
 
 
 from app.ai.state_qa import QAState
-from app.ai.embeddings import query_vector_logic, query_vector_logic_with_score 
+from app.ai.embeddings import query_vector_logic_detailed
 from app.ai.llm import engine
 from app.core.config import settings
 
 def node_retrieve(state: QAState):
-    """Retrieves top-K document chunks. Only rejects if the DB has no rows at all.
-    The threshold gate has been removed — the LLM decides context sufficiency.
+    """Retrieves top-K document chunks. Rejects if the DB is empty or if the
+    relevance score is below the configured MIN_RELEVANCE_THRESHOLD.
     Retrieval is scoped to the current document via file_id."""
     print("--- NODE: RETRIEVING DOCUMENT CHUNKS ---")
     query_text = f"query: {state['question']}"
@@ -60,18 +60,41 @@ def node_retrieve(state: QAState):
         except (ValueError, TypeError):
             doc_id = None
 
-    docs, max_score = query_vector_logic_with_score(query_text, top_k=5, doc_id=doc_id)
+    result = query_vector_logic_detailed(query_text, top_k=5, doc_id=doc_id)
+    docs = result["context"]
+    max_score = result["max_score"]
+    chunks = result["chunks"]
 
     # Only treat as empty when the retriever itself signals no content was ever indexed.
     _RETRIEVAL_EMPTY = ("No content indexed.", "No relevant context found.")
     has_chunks = bool(docs) and not any(sentinel in docs for sentinel in _RETRIEVAL_EMPTY)
 
-    print(f"[DEBUG][node_retrieve] Max cosine score : {max_score:.4f}")
-    print(f"[DEBUG][node_retrieve] Has usable chunks: {has_chunks}")
-    print(f"[DEBUG][node_retrieve] Context preview  : {docs[:200]}...")
+    is_relevant = True
+    reject_reason = None
 
-    if not has_chunks:
-        # DB is empty — nothing was ever indexed for this document.
+    if not has_chunks or result["total_chunks_scanned"] == 0:
+        is_relevant = False
+        reject_reason = "No chunks found or indexed for the document"
+    elif max_score < settings.MIN_RELEVANCE_THRESHOLD:
+        is_relevant = False
+        reject_reason = f"Max cosine similarity score {max_score:.4f} is below threshold {settings.MIN_RELEVANCE_THRESHOLD:.4f}"
+
+    # --- DEBUG LOGGING ---
+    print("=" * 60)
+    print("--- [RAG DEBUG LOG - LangGraph Q&A] ---")
+    print(f"Question             : {state['question']}")
+    print(f"Current Document ID  : {doc_id}")
+    print(f"Scanned Chunk Count  : {result['total_chunks_scanned']}")
+    print(f"Retrieved Chunk Count: {len(chunks)}")
+    print(f"Retrieved Chunk IDs  : {[c['id'] for c in chunks]}")
+    print(f"Similarity Scores    : {[round(c['score'], 4) for c in chunks]}")
+    print(f"Max Cosine Score     : {max_score:.4f} (Threshold: {settings.MIN_RELEVANCE_THRESHOLD})")
+    print(f"LLM Called           : {'YES' if is_relevant else 'NO'}")
+    if reject_reason:
+        print(f"Fallback Reason      : {reject_reason}")
+    print("=" * 60 + "\n")
+
+    if not is_relevant:
         return {
             "retrieved_context": "",
             "relevance_score": max_score,
@@ -86,34 +109,27 @@ def node_retrieve(state: QAState):
     }
 
 def node_answer(state: QAState):
-    """Generates a grounded answer using the balanced document-grounded prompt.
-    Always calls the LLM when chunks exist — the LLM decides context sufficiency."""
+    """Generates a grounded answer using the strictly document-grounded prompt."""
     print("--- NODE: GENERATING ANSWER ---")
 
-    # Guard: skip LLM if retrieval returned nothing (DB was empty).
+    # Guard: skip LLM if retrieval returned nothing or was gated.
     if not state.get("is_relevant", True):
-        print("-> Skipping LLM — no chunks were indexed for this document.")
+        print("-> Skipping LLM — query was gated or document has no relevant chunks.")
         return {
             "answer": settings.DOCUMENT_NOT_RELEVANT_RESPONSE,
             "reflection_count": state.get("reflection_count", 0) + 1
         }
 
-    # Balanced document-grounded system prompt.
-    # The LLM decides whether the retrieved context is sufficient — no hard threshold.
+    # Strict document-grounded system prompt.
     system_prompt = (
-        "You are a document-grounded AI assistant.\n"
-        "Your job is to answer questions ONLY using the retrieved document context provided below.\n\n"
-        "Rules:\n"
-        "1. Use ONLY the supplied document context.\n"
-        "2. You may combine information from multiple retrieved chunks.\n"
-        "3. You may paraphrase and summarize.\n"
-        "4. Do NOT invent facts.\n"
-        "5. Do NOT answer from general knowledge.\n"
-        "6. If the retrieved context clearly contains enough information, answer naturally.\n"
-        "7. If the retrieved context does NOT contain enough information to answer the question, "
-        "reply exactly: \"I couldn't find information related to this question in the uploaded document.\"\n\n"
-        "Do NOT reject valid questions simply because the wording is different from the document. "
-        "Semantic matching is allowed."
+        "You are a strict document-grounded AI assistant.\n"
+        "Your job is to answer the user's question ONLY using the retrieved document chunks provided below.\n\n"
+        "STRICT CONSTRAINTS:\n"
+        "1. Answer the question using ONLY the provided document chunks.\n"
+        "2. Do NOT use your own pretrained general knowledge or world knowledge under any circumstances.\n"
+        "3. Do NOT invent, assume, extrapolate, or guess any details. If it is not directly stated in the context, treat it as non-existent.\n"
+        "4. If the retrieved chunks do not contain enough specific information to answer the question completely, or if the question is unrelated, you MUST reply exactly with this phrase: \"The uploaded document does not contain enough information to answer this question.\"\n"
+        "5. Do not include any explanation or extra text if the information is missing. Just output the exact refusal phrase."
     )
 
     conv_context = state.get("conversation_context", "")
@@ -129,7 +145,7 @@ def node_answer(state: QAState):
         f"Question: {state['question']}"
     )
 
-    print(f"[DEBUG][node_answer] Prompt length: {len(system_prompt) + len(user_content)} chars")
+    print(f"[DEBUG][node_answer] LLM is being called. Prompt length: {len(system_prompt) + len(user_content)} chars")
 
     answer = engine.generate(user_content, system_prompt, temperature=0.1)
 

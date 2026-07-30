@@ -222,3 +222,68 @@ def query_vector_logic(query: str):
     """
     context, _ = query_vector_logic_with_score(query, top_k=5)
     return context
+
+def query_vector_logic_detailed(query_input, db_path="document_vectors.db", top_k=5, doc_id=None):
+    """
+    Finds top-K relevant chunks using numpy cosine similarity, returning full details.
+    """
+    if isinstance(query_input, dict):
+        query = query_input.get("query", "")
+    else:
+        query = str(query_input)
+
+    # 1. Generate query embedding
+    query_vec = model.encode([query])[0]
+
+    conn = get_db_connection(db_path)
+    try:
+        # 2. Fetch chunks — filtered by document_id when provided
+        if doc_id is not None:
+            cur = conn.execute(
+                "SELECT id, content, embedding FROM document_chunks WHERE document_id = ?",
+                (doc_id,)
+            )
+        else:
+            cur = conn.execute("SELECT id, content, embedding FROM document_chunks")
+
+        rows = cur.fetchall()
+
+        if not rows:
+            return {
+                "context": "No content indexed.",
+                "max_score": 0.0,
+                "chunks": [],
+                "total_chunks_scanned": 0
+            }
+
+        # 3. Compute cosine similarities in memory
+        scores = []
+        for chunk_id, content, emb_blob in rows:
+            doc_vec = np.frombuffer(emb_blob, dtype=np.float32)
+
+            norm_q = np.linalg.norm(query_vec)
+            norm_d = np.linalg.norm(doc_vec)
+            if norm_q == 0 or norm_d == 0:
+                score = 0.0
+            else:
+                score = float(np.dot(query_vec, doc_vec) / (norm_q * norm_d))
+
+            scores.append((score, chunk_id, content))
+
+        # 4. Sort and return top-K
+        scores.sort(key=lambda x: x[0], reverse=True)
+        top_chunks = scores[:top_k]
+
+        max_score = top_chunks[0][0] if top_chunks else 0.0
+        context = "\n---\n".join([item[2] for item in top_chunks])
+
+        chunks_details = [{"id": item[1], "score": item[0], "content": item[2]} for item in top_chunks]
+
+        return {
+            "context": context if context else "No relevant context found.",
+            "max_score": max_score,
+            "chunks": chunks_details,
+            "total_chunks_scanned": len(rows)
+        }
+    finally:
+        conn.close()
