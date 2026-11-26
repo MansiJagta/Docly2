@@ -23,7 +23,7 @@ export default function Navbar() {
                             <FileText className="w-5 h-5 text-white" />
                         </div>
                         <span className="text-lg font-bold text-white tracking-wide">
-                            CYBER<span className="text-blue-400">VAULT</span>
+                            DOCLY
                         </span>
                     </Link>
 

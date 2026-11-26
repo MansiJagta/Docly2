@@ -174,7 +174,7 @@ export default function Landing() {
             </section>
 
             <footer className="py-8 text-center text-slate-600 text-sm border-t border-white/5">
-                <p>© {new Date().getFullYear()} DocAnalyze AI. Enterprise Grade.</p>
+                <p>© {new Date().getFullYear()} DOCLY. Enterprise Grade.</p>
             </footer>
         </div>
     );

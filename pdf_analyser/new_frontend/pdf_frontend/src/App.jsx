@@ -6,8 +6,6 @@ import Upload from "./pages/Upload";
 import DocumentDetail from "./pages/DocumentDetail";
 import AskQuestion from "./pages/AskQuestion";
 import MultiDocumentAnalysis from "./pages/MultiDocumentAnalysis";
-import Vault from "./pages/Vault";
-import Settings from "./pages/Settings";
 import { DocumentsProvider } from "./context/DocumentsContext";
 
 function App() {
@@ -22,9 +20,6 @@ function App() {
             <Route path="analyze" element={<MultiDocumentAnalysis />} />
             <Route path="documents/:id" element={<DocumentDetail />} />
             <Route path="documents/:id/ask" element={<AskQuestion />} />
-            <Route path="documents/chat" element={<AskQuestion />} />
-            <Route path="vault" element={<Vault />} />
-            <Route path="settings" element={<Settings />} />
           </Route>
         </Routes>
       </Router>

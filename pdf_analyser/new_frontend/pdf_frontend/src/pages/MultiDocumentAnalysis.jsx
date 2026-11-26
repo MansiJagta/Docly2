@@ -188,10 +188,40 @@ export default function MultiDocumentAnalysis() {
         ]);
     };
 
+    // Download Summary — reads exclusively from the `summary` state (left panel)
+    const handleExportSummary = () => {
+        const docPDF = new jsPDF();
+        const pageHeight = docPDF.internal.pageSize.getHeight();
+        const margin = 10;
+        const lineHeight = 7;
+        const maxWidth = 190;
+
+        docPDF.setFontSize(16);
+        docPDF.text(`AI Summary Report`, margin, 15);
+        docPDF.setFontSize(11);
+        docPDF.text(`Document: ${selectedDoc?.name || 'N/A'}`, margin, 24);
+        docPDF.text(`Persona: ${persona.name}`, margin, 31);
+
+        docPDF.setFontSize(10);
+        let y = 42;
+        const lines = docPDF.splitTextToSize(summary || "No summary available.", maxWidth);
+        lines.forEach((line) => {
+            if (y + lineHeight > pageHeight - margin) {
+                docPDF.addPage();
+                y = margin + lineHeight;
+            }
+            docPDF.text(line, margin, y);
+            y += lineHeight;
+        });
+
+        docPDF.save(`${selectedDoc?.name || 'summary'}_summary.pdf`);
+    };
+
+    // Download Q&A — reads exclusively from the `messages` chat state (right panel)
     const handleExportPDF = () => {
         const docPDF = new jsPDF();
         docPDF.setFontSize(16);
-        docPDF.text(`Multi-Document Analysis Report`, 10, 10);
+        docPDF.text(`Multi-Document Q&A Report`, 10, 10);
         docPDF.setFontSize(12);
         docPDF.text(`Persona: ${persona.name}`, 10, 20);
         docPDF.text(`Documents: ${analysisDocs.map(f => f.name).join(', ')}`, 10, 30, { maxWidth: 180 });
@@ -202,11 +232,15 @@ export default function MultiDocumentAnalysis() {
             const docInfo = msg.documentName ? ` [${msg.documentName}]` : '';
             const text = `${role}${docInfo}: ${msg.content}`;
             const splitText = docPDF.splitTextToSize(text, 180);
+            if (y + splitText.length * 7 > docPDF.internal.pageSize.getHeight() - 10) {
+                docPDF.addPage();
+                y = 15;
+            }
             docPDF.text(splitText, 10, y);
             y += (splitText.length * 7) + 5;
         });
 
-        docPDF.save(`multi_document_analysis.pdf`);
+        docPDF.save(`multi_document_qa.pdf`);
     };
 
     if (analysisDocs.length === 0) {
@@ -344,9 +378,9 @@ export default function MultiDocumentAnalysis() {
                                             {persona.name}
                                         </span>
                                         <button
-                                            onClick={handleExportPDF}
+                                            onClick={handleExportSummary}
                                             className="p-1.5 bg-white/10 hover:bg-white/20 text-white rounded-lg transition-colors"
-                                            title="Export Summary PDF"
+                                            title="Download Summary PDF"
                                         >
                                             <Download className="w-4 h-4" />
                                         </button>
