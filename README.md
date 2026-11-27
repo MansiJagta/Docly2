@@ -272,9 +272,4 @@ Contributions, issues and feature requests are welcome. Feel free to open an iss
 
 ---
 
-## 📬 Contact
 
-Built by **Sneha**. Feel free to reach out with feedback or ideas.
-
-- GitHub: [@your-username](https://github.com/your-username)
-- LinkedIn: [your-profile](https://linkedin.com/in/your-profile)
